@@ -22,6 +22,7 @@ export const PATHS = Object.freeze({
   state: 'system/state.json',
   confirmed: 'system/confirmed.json',
   fileMeta: 'system/file-meta.jsonl',
+  searchWords: 'system/search-words.json',
   backups: 'system/backups',
   defaults: 'system/defaults',
   searchPlugins: 'system/tools/search',
@@ -346,6 +347,17 @@ export function loadConfirmed() {
   return Object.fromEntries(entries.map(([key, fields]) => [toPosix(key), fields]));
 }
 
+/** Shape: { "words": [{ "word": "취업", "also": ["취직"] }], "cases": [{ "query": "...", "path": "..." | null }] } */
+export function loadSearchWords() {
+  if (!fs.existsSync(absolute(PATHS.searchWords))) return { words: [], cases: [] };
+  const { words, cases } = readJsonObject(PATHS.searchWords);
+  const isValid = Array.isArray(words) && Array.isArray(cases)
+    && words.every((item) => isObject(item) && typeof item.word === 'string' && Array.isArray(item.also))
+    && cases.every((item) => isObject(item) && typeof item.query === 'string');
+  if (!isValid) throw new Error(`${PATHS.searchWords}: 형식이 올바르지 않습니다 (learn 명령으로 기록하세요)`);
+  return { words, cases };
+}
+
 export function loadFileMeta() {
   return readText(PATHS.fileMeta).split(/\r?\n/).flatMap((line, index) => {
     if (!line.trim()) return [];
@@ -568,15 +580,32 @@ const SENSITIVE_PATTERNS = [
   },
 ];
 
+const EMAIL = String.raw`[\w.+-]+@[\w-]+(?:\.[\w-]+)+`;
+const EMAIL_END = new RegExp(`(?:^|[\\s:=])${EMAIL}$`);
+const EMAIL_THEN_WORD = new RegExp(`(?:^|[\\s:=])${EMAIL}[\\s,/|]+(\\S+)$`);
+const looksLikePassword = (word) =>
+  /^\S{6,40}$/.test(word) && /[a-z]/i.test(word) && /\d/.test(word) && !/[가-힣@]|:\/\/|^www\./.test(word);
+
+/** An address followed by a password-like word is a login, even without the word "password". */
+function findLogins(lines) {
+  const filled = lines.map((line, index) => ({ line: line.trim(), number: index + 1 })).filter(({ line }) => line);
+  return filled.flatMap(({ line, number }, index) => {
+    const sameLine = line.match(EMAIL_THEN_WORD)?.[1];
+    const nextLine = EMAIL_END.test(line) && filled[index + 1]?.line;
+    return [sameLine, nextLine].some((word) => word && looksLikePassword(word)) ? [{ type: '로그인 정보', line: number }] : [];
+  });
+}
+
 /** Returns [{ type, line }]. The secret itself is never returned, so reports cannot leak it. */
 export function detectSensitive(text) {
-  return normalizeText(text).split(/\r?\n/).flatMap((rawLine, index) => {
-    const line = rawLine.normalize('NFKC');
+  const lines = normalizeText(text).split(/\r?\n/).map((line) => line.normalize('NFKC'));
+  const found = lines.flatMap((line, index) => {
     const types = SENSITIVE_PATTERNS.filter(({ regex, accept = () => true }) =>
       [...line.matchAll(regex)].some((match) => accept(match[1], line, match[0])),
     ).map(({ type }) => type);
     return [...new Set(types)].map((type) => ({ type, line: index + 1 }));
   });
+  return [...found, ...findLogins(lines)];
 }
 
 // ---------------------------------------------------------------- search plugin contract
@@ -659,15 +688,17 @@ const MAX_SUGGESTIONS = 3;
 /** Run one engine (the active one by default). suggestions are unverified hints, never results. elapsedMs covers the engine only, not file loading. */
 export async function searchBrain({ query, filters = {}, limit = 10, confirmed = loadConfirmed(), engine }) {
   const documents = loadDocuments();
+  const { words } = loadSearchWords();
   const plugin = await loadSearchPlugin(engine);
   const startedAt = performance.now();
-  const results = await plugin.search({ query, filters, limit, documents, confirmed });
+  const results = await plugin.search({ query, filters, limit, documents, confirmed, words });
   const elapsedMs = performance.now() - startedAt;
   const suggestions = results.length || !plugin.suggest
     ? []
-    : await plugin.suggest({ query, filters, limit: MAX_SUGGESTIONS, documents, confirmed });
+    : await plugin.suggest({ query, filters, limit: MAX_SUGGESTIONS, documents, confirmed, words });
   return {
     elapsedMs,
+    otherWords: plugin.listOtherWords?.({ query, words }) ?? [],
     suggestions: validateResults(suggestions, documents, confirmed),
     results: validateResults(results, documents, confirmed),
     broken: documents.filter((doc) => doc.error),

@@ -3,11 +3,12 @@ import { isDocumentConfirmed, makeSearchResult, toKey } from '../core.mjs';
 
 export const info = {
   label: '키워드·태그 검색',
-  description: '제목, 태그, 속성, 본문에서 같은 단어를 찾습니다.',
+  description: '제목, 태그, 속성, 본문에서 같은 단어와 배운 다른 말을 찾습니다.',
 };
 
 const WEIGHTS = { title: 5, tags: 4, properties: 3, body: 1 };
 const MIN_COVERAGE = 0.6;
+const OTHER_WORD_STRENGTH = 0.8;
 const SNIPPET_LENGTH = 120;
 
 // Long particles first. "Safe" ones rarely end a noun, so the stem may match inside a word.
@@ -20,7 +21,7 @@ const SAFE_PARTICLES = [
 const AMBIGUOUS_PARTICLES = ['이나', '이', '가', '도', '로', '만', '나', '랑'];
 
 const QUESTION_WORD =
-  /^(?:언제|얼마|얼마나|무엇|뭐|뭘|뭔|누구|누가|어디|어떻게|왜|어떤|무슨|몇)(?:야|지|였|었|더라|라고|다고|는지|나|이|인|인가|인가요|인지|예요|에요|이에요|죠|일까|일까요|가|를|은|는|에|에서|로|까지|부터|요|됐|됐어|돼|되|했|했지|했어)*$/;
+  /^(?:언제|얼마|얼마나|무엇|뭐|뭘|뭔|누구|누가|어디|어떻게|왜|어떤|무슨|몇)(?:야|지|였|었|더라|라고|다고|는지|나|이|인|인가|인가요|인지|예요|에요|이에요|죠|일까|일까요|가|를|은|는|에|에서|서|로|까지|부터|요|됐|됐어|돼|되|했|했지|했어)*$/;
 const STOPWORDS = new Set([
   '알려줘', '알려주세요', '찾아줘', '찾아주세요', '보여줘', '보여주세요', '말해줘', '정리해줘', '있어', '있나', '있나요',
   '있었지', '있는', '관련', '관련된', '대해', '대한', '대해서', '관한', '그', '이', '저', '내', '나의', '우리', '좀', '것', '거', '및',
@@ -28,7 +29,7 @@ const STOPWORDS = new Set([
   // Fillers of spoken questions: "내가 그때 이걸 뭐라고 했지?"
   '나', '나는', '내가', '난', '저는', '제가', '이거', '이걸', '이게', '이건', '그거', '그걸', '그게', '그건', '저거', '이것', '그것',
   '걸', '게', '건', '데', '때', '적', '날', '날짜', '그때', '저번', '지난번', '예전', '아까', '혹시', '다시', '그냥', '뭔가',
-  '라고', '한', '하는', '할', '하던', '하려고', '한다고', '된', '되는', '든다고', '쓰는', '쓴', '쓸', '쓰려고', '적은', '말한', '저장한', '배운', '본', '잘', '맞아', '맞지', '맞나',
+  '라고', '한', '하는', '할', '하던', '하려고', '한다고', '된', '되는', '든다고', '쓰는', '쓴', '쓸', '쓰려고', '적은', '말한', '저장한', '배운', '본', '보지', '볼까', '봐야', '보던', '보라던', '보려고', '하지', '할까', '있던', '잘', '맞아', '맞지', '맞나',
   'the', 'a', 'an', 'of', 'is', 'what', 'when', 'where',
 ]);
 
@@ -44,6 +45,10 @@ function stripParticle(word, particles, minLength) {
 const isPastSyllable = (char) => /[가-힣]/.test(char) && (char.charCodeAt(0) - 0xac00) % 28 === 20;
 // Other endings that only verbs have: 써야, 만들어본, 팔자고, 모이기로, 정해주라는.
 const VERB_ENDING = /[가-힣](?:다고|자고|냐고|려고|[하주]라는|[하이가보쓰받사]기로|[어아해써]야|[어아해]본|[어아해]서|는데)$/;
+// "만드는 거", "굽는 법": a verb describing the noun that follows.
+const isDescribingVerb = (token, next) => /[가-힣]는$/.test(token) && /^(?:거|것|게|걸|법|방법|곳|데|사이트|영상|앱|글|책)(?:[은는이가을를도]|야|지)?$/.test(next ?? '');
+// These say what kind of answer is wanted, not what it is about.
+const isVagueNoun = (token) => /^(?:법|방법|곳)(?:[은는이을도])?$/.test(token);
 const pastIndex = (token) => [...token].findIndex(isPastSyllable);
 
 /** Endings vary freely in speech, so a past-tense verb is reduced to its fixed front part. */
@@ -67,7 +72,7 @@ function makeTerm(token) {
 }
 
 /** 있었나, 없었지, 했던: past forms that name nothing. */
-const isEmptyVerb = (token) => /^(?:있|없|했|됐|였|었|썼|말했|저장했|적었)/.test(token);
+const isEmptyVerb = (token) => /^(?:있|없|했|됐|였|었|썼|말했|저장했|적었|저장해|적어[둔놓]|메모해)/.test(token);
 
 const isStopword = (token) =>
   QUESTION_WORD.test(token) || isEmptyVerb(token) || [...makeTerm(token).exact].some((form) => STOPWORDS.has(form));
@@ -79,7 +84,20 @@ function splitMixedToken(token) {
   return korean && !isParticle ? [latin, korean] : [token];
 }
 
-function parseQuery(query) {
+const compact = (text) => tokenize(text).join('');
+
+/** Learned words for one token, or for the phrase it forms with a neighbour: "취직" also means "취업". */
+function findOtherWords(tokens, index, words) {
+  const forms = [...makeTerm(tokens[index]).exact];
+  const [previous, next] = [tokens[index - 1], tokens[index + 1]];
+  if (previous) forms.push(...[...makeTerm(tokens[index]).exact].map((form) => previous + form));
+  if (next) forms.push(...[...makeTerm(next).exact].map((form) => tokens[index] + form));
+  const isAsked = (name) => forms.includes(compact(name));
+  return [...new Set(words.map(({ word, also }) => [word, ...also]).filter((group) => group.some(isAsked)).flat())]
+    .filter((name) => !isAsked(name));
+}
+
+function parseQuery(query, words = []) {
   const tokens = tokenize(query).flatMap(splitMixedToken);
   const meaningful = tokens.filter((token) => !isStopword(token));
   // In "X 프로젝트", X names the subject. Without it, generic words must not match.
@@ -87,7 +105,12 @@ function parseQuery(query) {
     (token, index) => !isStopword(token) && !makeTerm(token).optional && makeTerm(tokens[index + 1] ?? '').exact.has('프로젝트'),
   );
   const unique = [...new Set(meaningful.length ? meaningful : tokens)];
-  const terms = unique.map((token) => ({ ...makeTerm(token), required: required.includes(token) }));
+  const terms = unique.map((token) => {
+    const others = findOtherWords(tokens, tokens.indexOf(token), words);
+    const term = makeTerm(token);
+    const optional = term.optional || isVagueNoun(token) || isDescribingVerb(token, tokens[tokens.indexOf(token) + 1]);
+    return { ...term, optional, required: required.includes(token), others, otherTerms: others.map((name) => tokenize(name).map(makeTerm)) };
+  });
   // Verbs only raise the score, unless the question has nothing else to go by.
   const onlyVerbs = terms.every((term) => term.optional);
   return {
@@ -119,8 +142,14 @@ function makeField(text) {
   return { words, compact: words.map(({ word }) => word).join('') };
 }
 
-/** Returns 0 for no match, otherwise a strength slightly above or below 1. */
+/** The word itself, or a learned other word (a little weaker). Every part of a phrase must match. */
 function matchStrength(field, term) {
+  const others = (term.otherTerms ?? []).map((parts) => Math.min(...parts.map((part) => matchWord(field, part))));
+  return Math.max(matchWord(field, term), OTHER_WORD_STRENGTH * Math.max(0, ...others));
+}
+
+/** Returns 0 for no match, otherwise a strength slightly above or below 1. */
+function matchWord(field, term) {
   let exact = 0;
   let partial = 0;
   for (const { word, forms } of field.words) {
@@ -147,15 +176,22 @@ function scoreTerms(doc, terms) {
 
 const round = (score) => Math.round(score * 100) / 100;
 
-function scoreDocument(doc, terms) {
-  const scores = scoreTerms(doc, terms);
+/** Words found in few documents say more. As tags pile up, common ones lose weight by themselves. Average 1. */
+function weighRarity(rows, terms) {
+  const rarity = terms.map((_, index) =>
+    Math.log(1 + rows.length / Math.max(1, rows.filter(({ scores }) => scores[index]).length)));
+  const average = rarity.reduce((sum, value) => sum + value, 0) / rarity.length;
+  return rarity.map((value) => value / average);
+}
+
+function combineScores(scores, terms, rarity) {
   let score = 0;
   let matched = 0;
   for (const [index, term] of terms.entries()) {
     const termScore = scores[index];
     if (!termScore && term.required) return 0;
     if (termScore && !term.optional) matched += 1;
-    score += termScore;
+    score += termScore * rarity[index];
   }
   const needed = terms.filter((term) => !term.optional).length;
   if (matched < Math.ceil(needed * MIN_COVERAGE)) return 0;
@@ -191,14 +227,14 @@ function passesFilters(doc, filters, confirmed) {
  * Weak candidates for when search() finds nothing: documents sharing at least one word,
  * rare words first. They are hints to open and check, never evidence.
  */
-export function suggest({ query, filters, limit, documents, confirmed }) {
-  const { terms, onlyStopwords } = parseQuery(query);
+export function suggest({ query, filters, limit, documents, confirmed, words }) {
+  const { terms, onlyStopwords } = parseQuery(query, words);
   if (onlyStopwords) return [];
   const rows = documents
     .filter((doc) => passesFilters(doc, filters, confirmed))
     .map((doc) => ({ doc, scores: scoreTerms(doc, terms) }));
-  const rarity = terms.map((_, index) =>
-    Math.log(1 + rows.length / Math.max(1, rows.filter(({ scores }) => scores[index]).length)));
+  if (!rows.length) return [];
+  const rarity = weighRarity(rows, terms);
   return rows
     .map(({ doc, scores }) => ({ doc, score: round(scores.reduce((sum, score, index) => sum + score * rarity[index], 0)) }))
     .filter(({ score }) => score > 0)
@@ -207,15 +243,23 @@ export function suggest({ query, filters, limit, documents, confirmed }) {
     .map(({ doc, score }) => makeSearchResult(doc, confirmed, score, makeSnippet(doc, terms)));
 }
 
-export function search({ query, filters, limit, documents, confirmed }) {
-  const { terms, onlyStopwords } = parseQuery(query);
+/** Which learned words this question will also look for, so the answer can say so. */
+export function listOtherWords({ query, words }) {
+  return [...new Set(parseQuery(query, words).terms.flatMap(({ others }) => others))];
+}
+
+export function search({ query, filters, limit, documents, confirmed, words }) {
+  const { terms, onlyStopwords } = parseQuery(query, words);
   const hasFilter = Object.values(filters).some((value) => value !== undefined);
   // "목록 알려줘" with a filter means "list everything that passes the filter".
   const listAll = onlyStopwords && hasFilter;
   if (!terms.length && !listAll) return [];
-  return documents
+  const rows = documents
     .filter((doc) => passesFilters(doc, filters, confirmed))
-    .map((doc) => ({ doc, score: listAll ? 1 : scoreDocument(doc, terms) }))
+    .map((doc) => ({ doc, scores: listAll ? [] : scoreTerms(doc, terms) }));
+  const rarity = listAll || !rows.length ? [] : weighRarity(rows, terms);
+  return rows
+    .map(({ doc, scores }) => ({ doc, score: listAll ? 1 : combineScores(scores, terms, rarity) }))
     .filter(({ score }) => score > 0)
     .sort((a, b) =>
       b.score - a.score || b.doc.date.localeCompare(a.doc.date) || a.doc.path.localeCompare(b.doc.path))

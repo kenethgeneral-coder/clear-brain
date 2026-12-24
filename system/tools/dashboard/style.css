@@ -130,13 +130,15 @@ main { width: 100%; max-width: 860px; padding: 56px 48px 96px; }
 .item { display: flex; align-items: center; gap: 14px; }
 .item > .grow { flex-basis: 0; }
 
-/* One document and the values waiting for approval */
-.doc-head { display: flex; justify-content: space-between; align-items: center; gap: 14px; min-height: 34px; }
-.doc-head .link { font-size: 16px; }
-.values { display: grid; margin-top: 4px; }
-.values .item { min-height: 40px; }
-.values .name { flex: none; width: 5em; color: var(--muted); }
-.values button { min-height: 28px; padding: 1px 12px; font-size: 14px; }
+/* One drawer and the records waiting for approval */
+.drawer { border-top: 1px solid var(--line); }
+.drawer:last-of-type { border-bottom: 1px solid var(--line); }
+.drawer summary { padding: 14px 0; cursor: pointer; font-size: 16px; font-weight: 700; }
+.drawer summary:hover { text-decoration: underline; text-underline-offset: 4px; }
+.drawer-actions { display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-bottom: 10px; }
+.drawer .list { margin-bottom: 14px; }
+.drawer .list > li { padding: 9px 0; }
+.drawer .link { font-weight: 400; }
 
 .project { display: grid; grid-template-columns: minmax(8em, 2fr) 3fr auto auto; align-items: center; gap: 14px; }
 .history { display: grid; grid-template-columns: auto minmax(0, 5fr) minmax(0, 4fr) auto; align-items: center; gap: 14px; }

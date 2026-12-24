@@ -8,15 +8,18 @@ import {
   patchFrontmatter, readText, relative, resolveInput, sameValue, saveFileMeta, saveJson, saveProjects, toKey, toList, toPosix,
   writeText,
 } from './core.mjs';
+import { BOOKMARK_TAG, isLinkOnly } from './links.mjs';
 
 const DEFAULT_PROJECT = '기타';
 const CARD_LIMIT_BYTES = 1024;
 const PATTERN_MINIMUM = 3;
 const PATTERN_FIELDS = ['project', 'kind', 'tags'];
 const APPROVAL_FIELDS = ['project', 'kind', 'tags', 'date'];
+// Only the drawer needs a human decision. Other values stay estimates and are still searchable.
+const REVIEW_FIELD = 'project';
 const RECENT_DAYS = 60;
 export const PROJECT_STATUSES = ['진행 중', '보류', '완료'];
-const RESERVED_FIELDS = new Set(['path', 'abs', 'meta', 'body', 'error', 'registered', 'archived', 'archivedAt', 'archiveLocation', 'appliedRules']);
+const RESERVED_FIELDS = new Set(['path', 'abs', 'meta', 'body', 'error', 'registered', 'archived', 'archivedAt', 'archiveLocation', 'appliedRules', 'importBatch', 'importKey']);
 
 // ---------------------------------------------------------------- shared helpers
 
@@ -43,8 +46,8 @@ export function findByPath(input, documents) {
     ?? documents.find((doc) => candidates.some((candidate) => toKey(candidate) === toKey(doc.path)));
 }
 
-function requireLocalDocument(input) {
-  const doc = findByPath(input, loadDocuments());
+function requireLocalDocument(input, documents = loadDocuments()) {
+  const doc = findByPath(input, documents);
   if (!doc) throw new Error(`brain/ 안에서 문서를 찾지 못했습니다: ${toPosix(input)}`);
   if (doc.archived) throw new Error(`창고에 보관된 문서입니다. 먼저 복원하세요: ${doc.path}`);
   if (doc.error) throw new Error(`${doc.path}: ${doc.error}`);
@@ -158,27 +161,31 @@ export function prepareFreshCopy() {
 
 // ---------------------------------------------------------------- organizing
 
-export function scanNew() {
-  return loadDocuments()
-    .filter((doc) => !doc.registered)
+export function scanNew(documents = loadDocuments()) {
+  // An imported memo has properties from the start, but it is unsorted until it gets a drawer.
+  const isUnsorted = (doc) => !doc.registered || (doc.meta.importBatch && !Object.hasOwn(doc.meta, 'project'));
+  return documents
+    .filter((doc) => !doc.archived && isUnsorted(doc))
     .filter((doc) => doc.path.startsWith(`${PATHS.files}/`)
       || (doc.path.startsWith(`${PATHS.notes}/`) && isMarkdown(doc.path)))
     .map((doc) => ({
       path: doc.path,
       type: doc.path.startsWith(`${PATHS.files}/`) ? '파일' : '노트',
       error: doc.error,
+      body: doc.body,
     }));
 }
 
 /** Record AI-estimated properties. Human-confirmed values cannot be overwritten here. */
-export function register(input, properties, ruleName) {
-  const doc = requireLocalDocument(input);
+export function register(input, properties, ruleName, documents = loadDocuments()) {
+  const doc = requireLocalDocument(input, documents);
   const [found] = detectSensitive(doc.body);
   if (found) throw new Error(`본문에 민감 정보가 있습니다 (${found.type} 의심). 먼저 지우거나 가려 주세요: ${doc.path}`);
   const confirmed = loadConfirmed();
   const patch = Object.fromEntries(
     Object.entries(properties).map(([field, value]) => [field, parseField(field, value)]),
   );
+  if (patch.tags && isLinkOnly(doc.body) && !patch.tags.includes(BOOKMARK_TAG)) patch.tags.push(BOOKMARK_TAG);
   for (const [field, value] of Object.entries(patch)) {
     if (isFieldConfirmed(doc, field, confirmed) && !sameValue(value, getField(doc, field))) {
       throw new Error(`사람이 확정한 값은 바꿀 수 없습니다: ${field}`);
@@ -195,6 +202,24 @@ export function register(input, properties, ruleName) {
   return { path: doc.path, fields: Object.keys(patch) };
 }
 
+/** Register many notes at once. One bad entry is reported and does not stop the others. */
+export function registerMany(items) {
+  if (!Array.isArray(items)) throw new Error('[{ "path": ..., "project": ... }] 모양의 목록이 필요합니다');
+  const documents = loadDocuments();
+  const done = [];
+  const failed = [];
+  for (const { path: input, ...properties } of items) {
+    try {
+      if (typeof input !== 'string' || !Object.keys(properties).length) throw new Error('path와 기록할 항목이 필요합니다');
+      const texts = Object.fromEntries(Object.entries(properties).map(([field, value]) => [field, [value].flat().join(',')]));
+      done.push(register(input, texts, undefined, documents).path);
+    } catch (error) {
+      failed.push({ path: String(input), reason: error.message });
+    }
+  }
+  return { done, failed };
+}
+
 export function confirm(input, field, rawValue, ruleName) {
   const doc = requireLocalDocument(input);
   const value = parseField(field, rawValue);
@@ -208,14 +233,15 @@ export function confirm(input, field, rawValue, ruleName) {
   return { path: doc.path, value, rule };
 }
 
-/** Classification values that exist but have no matching human approval. */
+/** Drawers without a matching human approval, plus any approved value that changed afterwards. */
 export function listPending(documents = loadDocuments(), confirmed = loadConfirmed()) {
   return documents.filter((doc) => !doc.archived).flatMap((doc) =>
     APPROVAL_FIELDS
       .filter((field) => Object.hasOwn(doc.meta, field) && [getField(doc, field)].flat().join('') !== '')
+      .filter((field) => field === REVIEW_FIELD || Object.hasOwn(confirmed[doc.path] ?? {}, field))
       .filter((field) => !isFieldConfirmed(doc, field, confirmed))
       .map((field) => ({
-        path: doc.path, title: doc.title, summary: doc.summary, field, value: getField(doc, field),
+        path: doc.path, title: doc.title, summary: doc.summary, date: doc.date, field, value: getField(doc, field),
         rule: suggestedRule(doc, field) ?? '',
       })));
 }
@@ -340,6 +366,16 @@ export function archiveRule(name, { cascade = false, reason = '사용자가 해�
   });
 }
 
+export function addProject(name, summary) {
+  const projects = loadProjects();
+  const known = projects.find((project) => toKey(project.name) === toKey(name));
+  if (known) throw new Error(`이미 있는 서랍입니다: ${known.name}`);
+  if (!name.trim() || name.length > 30 || /[\r\n,]/.test(name)) throw new Error('서랍 이름은 쉼표 없이 30자 이하로 적어 주세요');
+  const [found] = detectSensitive(`${name}\n${summary}`);
+  if (found) throw new Error(`민감 정보는 저장할 수 없습니다 (${found.type} 의심)`);
+  saveProjects([...projects, { name: name.trim(), status: PROJECT_STATUSES[0], summary: summary.trim() }]);
+}
+
 export function updateProject(name, { status, next }) {
   const projects = loadProjects();
   const project = projects.find((item) => toKey(item.name) === toKey(name));
@@ -388,7 +424,7 @@ export function setState(key, input, { create = false } = {}) {
 
 export function backup() {
   // file-meta.jsonl is included: without it, archived files could no longer be located.
-  const single = [PATHS.agents, PATHS.state, PATHS.confirmed, PATHS.fileMeta];
+  const single = [PATHS.agents, PATHS.state, PATHS.confirmed, PATHS.fileMeta, PATHS.searchWords].filter((file) => fs.existsSync(absolute(file)));
   const files = [
     ...listFiles(PATHS.brain, { hidden: true }),
     ...single.map((file) => ({ path: file, abs: absolute(file) })),
@@ -447,6 +483,8 @@ function makeArchiveCard(doc, approved, archivedAt, archiveLocation) {
   const card = {
     path: doc.path, title: doc.title, summary, kind: doc.kind, project: doc.project, tags: [...doc.tags], date: doc.date,
     ...Object.fromEntries(custom.map((field) => [field, doc.meta[field]])),
+    // Keeps a later import from bringing an archived memo back.
+    ...(doc.meta.importKey && { importKey: doc.meta.importKey }),
     archived: true, archivedAt, archiveLocation,
   };
   const isTooBig = () => Buffer.byteLength(`${JSON.stringify(card)}\n`) > CARD_LIMIT_BYTES;

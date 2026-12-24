@@ -9,7 +9,8 @@ const $ = (id) => document.getElementById(id);
 const data = {};
 const view = {
   subtab: 'rules',
-  pendingSelected: new Set(),
+  pendingSkipped: new Set(),
+  openDrawers: new Map(),
   confirmedSelected: new Set(),
   confirmedFilter: { q: '', project: '', method: '', from: '', to: '' },
   ruleQuery: '',
@@ -171,8 +172,8 @@ function leadSection() {
       '아래 자가 진단에서 내용을 보고, 클로드에게 "대시보드에 오류가 있어"라고 말해 주세요.');
   }
   if (pending.length) {
-    return lead(['확인할 분류가 ', el('mark', {}, `${count(pending.length)}건`), ' 있습니다'],
-      'AI가 추정한 값입니다. 맞으면 승인하고, 틀리면 승인하지 말고 클로드에게 바꿔 달라고 하세요.');
+    return lead(['서랍을 확인할 기록이 ', el('mark', {}, `${count(pending.length)}건`), ' 있습니다'],
+      'AI가 고른 서랍입니다. 맞으면 승인하고, 틀리면 체크를 뺀 뒤 클로드에게 옮겨 달라고 하세요. 승인을 미뤄도 검색은 됩니다.');
   }
   if (counts.unsorted) {
     return lead(['정리할 파일이 ', el('mark', {}, `${count(counts.unsorted)}개`), ' 있습니다'],
@@ -196,56 +197,60 @@ async function approve(items) {
   const { approved, failed } = await api('/api/approve', {
     items: items.map(({ path, field, value }) => ({ path, field, value })),
   });
-  for (const item of approved) view.pendingSelected.delete(itemKey(item));
   const reason = failed.length ? ` 승인하지 못한 ${failed.length}건: ${failed[0].reason}` : '';
   return `${approved.length}건을 확정했습니다.${reason}`;
 }
 
+/** One drawer. Only rows that are on screen and still ticked get approved. */
+function drawerGroup([label, items], open) {
+  const button = el('button', { type: 'button', className: 'primary', onclick: () => run(button, () => approve(ticked())) });
+  const rows = el('ul', { className: 'list' });
+  const more = el('button', { type: 'button', onclick: () => grow() });
+  let shown = 0;
+  const ticked = () => items.slice(0, shown).filter((item) => !view.pendingSkipped.has(itemKey(item)));
+  const update = () => {
+    button.textContent = `${count(ticked().length)}건 승인`;
+    button.disabled = !ticked().length;
+  };
+  const renderRow = (item) => {
+    const checkbox = el('input', {
+      type: 'checkbox', checked: !view.pendingSkipped.has(itemKey(item)), 'aria-label': `${item.title} 승인에 포함`,
+      onchange: () => {
+        view.pendingSkipped[checkbox.checked ? 'delete' : 'add'](itemKey(item));
+        update();
+      },
+    });
+    return el('li', {}, el('div', { className: 'item' }, checkbox,
+      el('div', { className: 'grow' }, documentTitle(item), item.summary && muted(item.summary)),
+      item.field !== 'project' && el('span', {}, `${fieldLabel(item.field)}: ${showValue(item.value)}`),
+      el('span', { className: 'muted number' }, item.date)));
+  };
+  const grow = () => {
+    rows.append(...items.slice(shown, shown + PAGE_SIZE).map(renderRow));
+    shown = Math.min(items.length, shown + PAGE_SIZE);
+    more.hidden = shown >= items.length;
+    more.textContent = `${count(items.length - shown)}건 더 보기`;
+    update();
+  };
+  grow();
+  const node = el('details', {
+    className: 'drawer', open: view.openDrawers.get(label) ?? open,
+    ontoggle: () => view.openDrawers.set(label, node.open),
+  },
+  el('summary', {}, label, ' ', el('span', { className: 'muted number' }, `${count(items.length)}건`)),
+  el('div', { className: 'drawer-actions' }, muted('틀린 것은 체크를 빼세요. 뺀 것은 승인되지 않고 남습니다.'), button),
+  rows, more);
+  return node;
+}
+
+const CHANGED = '승인한 뒤 값이 바뀐 것';
+
 function pendingSection() {
   const { pending } = data.overview;
   if (!pending.length) return null;
-  const selected = () => pending.filter((item) => view.pendingSelected.has(itemKey(item)));
-  const approveSelected = el('button', { type: 'button', onclick: () => run(approveSelected, () => approve(selected())) });
-  const updateButton = () => {
-    approveSelected.textContent = `선택 승인 (${selected().length})`;
-    approveSelected.hidden = !selected().length;
-  };
-  const approveAll = el('button', {
-    type: 'button', className: 'primary',
-    onclick: () => run(approveAll, async () => {
-      const agreed = await ask('한 번에 모두 승인', [
-        el('p', {}, `AI가 추정한 값 ${count(pending.length)}건을 모두 맞다고 확정합니다.`),
-        muted('나중에 "승인·규칙 > 확정 이력"에서 되돌릴 수 있습니다.'),
-      ], `${count(pending.length)}건 모두 승인`);
-      return agreed && approve(pending);
-    }),
-  }, '한 번에 모두 승인');
-  updateButton();
-
-  const groups = [...Map.groupBy(pending, (item) => item.path).values()];
-  const renderValue = (item) => {
-    const button = el('button', { type: 'button', onclick: () => run(button, () => approve([item])) }, '승인');
-    const checkbox = el('input', {
-      type: 'checkbox', checked: view.pendingSelected.has(itemKey(item)),
-      onchange: () => {
-        view.pendingSelected[checkbox.checked ? 'add' : 'delete'](itemKey(item));
-        updateButton();
-      },
-    });
-    return el('div', { className: 'item' },
-      el('label', { className: 'check grow' }, checkbox, el('span', { className: 'name' }, fieldLabel(item.field)),
-        el('span', {}, showValue(item.value),
-          item.rule && el('span', { className: 'muted' }, ` (규칙: ${item.rule})`))),
-      button);
-  };
-  const renderGroup = (items) => {
-    const button = el('button', { type: 'button', onclick: () => run(button, () => approve(items)) }, '이 문서 모두 승인');
-    return [
-      el('div', { className: 'doc-head' }, documentTitle(items[0]), groups.length > 1 && items.length > 1 && button),
-      el('div', { className: 'values' }, items.map(renderValue)),
-    ];
-  };
-  return section('승인 대기', [approveSelected, approveAll], list(groups, renderGroup));
+  const drawers = Map.groupBy(pending, (item) => (item.field === 'project' ? showValue(item.value) : CHANGED));
+  const open = drawers.size === 1 || pending.length <= 10;
+  return section('서랍별 승인 대기', null, [...drawers].map((drawer) => drawerGroup(drawer, open)));
 }
 
 function projectRow(project) {

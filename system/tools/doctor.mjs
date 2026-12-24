@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   PATHS, ROOT, TEXT_EXTENSIONS, detectSensitive, findExisting, formatDateTime, hashFile, listFiles,
-  loadConfirmed, loadDocuments, loadFileMeta, loadProjects, loadSearchPlugin, loadState, readText, relative,
+  loadConfirmed, loadDocuments, loadFileMeta, loadProjects, loadSearchPlugin, loadSearchWords, loadState, readText, relative,
   toKey, toPosix,
 } from './core.mjs';
 
@@ -52,6 +52,7 @@ async function checkSyntax() {
   await attempt(loadState);
   await attempt(loadConfirmed);
   await attempt(loadFileMeta);
+  await attempt(loadSearchWords);
   await attempt(() => {
     if (!loadProjects().some((project) => project.name === '기타')) {
       throw new Error(`${PATHS.projects}: 기본 프로젝트 '기타'가 없습니다`);

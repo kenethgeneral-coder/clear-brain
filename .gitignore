@@ -7,6 +7,7 @@
 /system/state.json
 /system/confirmed.json
 /system/file-meta.jsonl
+/system/search-words.json
 
 # Dashboard key and temporary files
 /system/.dashboard.json
