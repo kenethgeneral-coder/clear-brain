@@ -1,0 +1,5 @@
+# 프로젝트 목록 (status: 진행 중 | 보류 | 완료, next: 다음 할 일)
+projects:
+  - name: 기타
+    status: 진행 중
+    summary: 아직 특정 프로젝트로 분류하지 않은 기록

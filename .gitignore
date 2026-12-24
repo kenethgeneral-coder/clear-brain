@@ -1,0 +1,24 @@
+# Personal records never leave this computer through git.
+# A fresh copy gets blank starting files from system/defaults/.
+/brain/
+/output/
+/system/reports/
+/system/backups/
+/system/state.json
+/system/confirmed.json
+/system/file-meta.jsonl
+
+# Dashboard key and temporary files
+/system/.dashboard.json
+*.tmp
+
+# Personal Claude Code settings
+/.claude/settings.local.json
+/CLAUDE.local.md
+
+# Secrets and OS files
+.env
+.env.*
+.DS_Store
+Thumbs.db
+desktop.ini

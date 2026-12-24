@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="clear-brain-key" content="__CLEAR_BRAIN_KEY__">
+  <title>Clear Brain</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <header class="side">
+    <h1>Clear Brain</h1>
+    <nav class="tabs" role="tablist" aria-label="화면 선택">
+      <button type="button" role="tab" id="tab-home" aria-controls="panel-home">홈 <span id="pending-count" class="count"></span></button>
+      <button type="button" role="tab" id="tab-approvals" aria-controls="panel-approvals">승인·규칙</button>
+      <button type="button" role="tab" id="tab-archive" aria-controls="panel-archive">창고</button>
+      <button type="button" role="tab" id="tab-search" aria-controls="panel-search">검색 엔진</button>
+    </nav>
+    <div class="side-foot">
+      <dl id="status" class="status" aria-label="핵심 상태"></dl>
+      <button id="refresh" type="button">새로고침</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="panel-home" role="tabpanel" aria-labelledby="tab-home" hidden></div>
+    <div id="panel-approvals" role="tabpanel" aria-labelledby="tab-approvals" hidden></div>
+    <div id="panel-archive" role="tabpanel" aria-labelledby="tab-archive" hidden></div>
+    <div id="panel-search" role="tabpanel" aria-labelledby="tab-search" hidden></div>
+  </main>
+
+  <dialog id="dialog"></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <noscript>대시보드를 쓰려면 브라우저의 JavaScript를 켜 주세요.</noscript>
+</body>
+</html>
